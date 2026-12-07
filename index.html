@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sprungmessung im Browser</title>
+<!--
+Protokoll-Dekodierung portiert aus QDevice-Microgate-Optojump
+https://github.com/Technosport/QDevice-Microgate-Optojump
+MIT License, Copyright (c) 2026 Technosport
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
+NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO
+EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+Kein Produkt von Microgate.
+-->
+<style>
+:root{--bg:#eef1f0;--panel:#fff;--ink:#12211f;--mut:#566663;--line:#cbd4d1;--ir:#d0213a;--ok:#0b7a5b;--led:#b9c5c1}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1716;--panel:#182321;--ink:#ecf2f0;--mut:#9db0ab;--line:#30403c;--ir:#ff5268;--ok:#45c79d;--led:#3a4b47}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+main{max-width:1100px;margin:auto;padding:20px 24px 60px}
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+h1{font-size:20px;margin:0 auto 0 0}
+button,input,select{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:9px 14px;min-height:42px}
+button{cursor:pointer}button:hover:enabled{border-color:var(--ink)}button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid var(--ok);outline-offset:2px}
+.primary{background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:600}
+.primary.rec{background:var(--ir);border-color:var(--ir);color:#fff}
+@media(prefers-color-scheme:dark){.primary.rec{color:#12211f}}
+#status{margin:14px 0 8px;color:var(--mut);white-space:pre-line}#status.err{color:var(--ir)}#status.ok{color:var(--ok)}
+#strip{display:block;width:100%;height:46px;background:var(--panel);border:1px solid var(--line);border-radius:6px}
+.row{display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin:20px 0}
+label{display:grid;gap:4px;font-size:14px;color:var(--mut)}label input,label select{color:var(--ink);font-size:16px}
+#go{min-width:230px;font-size:18px}
+#stage{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:24px 28px;min-height:270px}
+#hint{color:var(--mut);margin:0}
+#big{font-size:clamp(72px,17vw,170px);line-height:1;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:-.04em;margin:10px 0}
+#big small{font-size:.28em;letter-spacing:0;font-weight:500;margin-left:.2em}
+#sub{display:flex;flex-wrap:wrap;gap:8px 32px;font-size:20px;font-variant-numeric:tabular-nums}
+#sub span{color:var(--mut);font-size:15px;margin-right:6px}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{text-align:right;padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{font-size:13px;color:var(--mut);font-weight:500}th:nth-child(-n+3),td:nth-child(-n+3){text-align:left}
+td button{min-height:30px;padding:2px 9px}
+h2{font-size:18px;margin:0 auto 0 0}details{margin-top:26px;color:var(--mut)}summary{cursor:pointer;color:var(--ink)}
+</style>
+</head>
+<body><main>
+<header><h1>Sprungmessung</h1>
+<button id="demo">Demo ohne Balken</button>
+<button id="mask" disabled>Leere Balken abgleichen</button>
+<button id="conn" class="primary">Balken verbinden</button></header>
+<p id="status" role="status">Nicht verbunden. RX-Balken per USB anschließen, beide Balken einschalten, dann verbinden.</p>
+<canvas id="strip" aria-label="Live-Ansicht der LEDs, rot heißt unterbrochen"></canvas>
+<div class="row">
+<label>Athlet<input id="ath" autocomplete="off" placeholder="Name oder Kürzel"></label>
+<label>Test<select id="mode">
+<option value="cmj">CMJ / Squat Jump</option><option value="dj">Drop Jump</option>
+<option value="rep">Wiederholte Sprünge</option><option value="run">Lauf / Sprint</option></select></label>
+<button id="go" class="primary" disabled>Messung starten</button>
+</div>
+<section id="stage"><p id="hint"></p><div id="big">0,0<small>cm</small></div><div id="sub"></div></section>
+<div class="row"><h2>Ergebnisse</h2><button id="csv">CSV exportieren</button><button id="clear">Alle löschen</button></div>
+<div class="scroll"><table><thead><tr><th>Zeit</th><th>Athlet</th><th>Test</th><th>Nr.</th><th>Kontakt ms</th><th>Flug ms</th><th>Höhe cm</th><th>RSI m/s</th><th>Leistung W/kg</th><th>Schritt cm</th><th>Tempo km/h</th><th></th></tr></thead><tbody id="tb"></tbody></table></div>
+<details><summary>Formeln und Fehlersuche</summary>
+<p>Höhe = g × Flugzeit² / 8. RSI = Höhe / Kontaktzeit. Leistung nach Bosco = g² × Flug × (Flug + Kontakt) / (4 × Kontakt). Schrittlänge von Fußspitze zu Fußspitze, Tempo = Schrittlänge / Zeit zwischen zwei Aufsätzen. Zeitauflösung 1 ms, Zeitstempel kommen aus den Balken.</p>
+<p>Ergebnisse bleiben nur in diesem Browser gespeichert. Demo-Werte werden nicht gespeichert.</p>
+<p>Wird der Balken nicht gefunden: anderes USB-Kabel oder anderen Adapter testen, andere Programme mit Zugriff auf den Balken schließen, dann alle Ports anzeigen.</p>
+<button id="all">Mit allen Ports verbinden</button> <button id="diag">Diagnose speichern</button></details>
+<p style="color:var(--mut);font-size:14px;margin-top:28px">Inoffizielles Tool für OptoJump Next Balken. Kein Produkt von Microgate, ohne Gewähr, nicht validiert. Messdaten verlassen diesen Browser nicht. Dekoder nach <a style="color:inherit" href="https://github.com/Technosport/QDevice-Microgate-Optojump">Technosport</a> (MIT).</p>
+</main>
+<script>
+'use strict';
+const G=9.81, CMD={conf:125,stop:126,start:127};
+/* ---------- Protokoll ---------- */
+class Parser{
+  constructor(cb){this.cb=cb;this.st=0;this.last=0;this.hi=-1;this.slips=0}
+  feed(a){for(const b of a){if(this.hi<0){this.hi=b;continue}
+    const w=this.hi<<8|b;this.hi=-1;if(!this.word(w)){this.hi=b;this.slips++}}}
+  // false = kein Rahmenanfang erkennbar, um ein Byte verschieben
+  word(w){const L=this.last;this.last=w;
+    if((L&0x8080)===0x8080&&!(w&0x8000)){
+      this.f={bars:(L&0x7f00)>>8,res32:!!(L&0x10)&&!(L&8),low:!!(L&1),conf:!!(w&0x800),clr:!!(w&0x400),tc:w&0x3ff,leds:[],sys:[]};
+      this.st=1;return true}
+    if(!this.st){if((w&0x8080)===0x8080)return true;this.last=0;return false}
+    if(w&0x8000){this.f.fc=w&63;this.st=0;this.cb(this.f);return true}
+    if(this.f.conf)this.f.sys.push(w);
+    else if((w&0x7000)!==0x7000)this.f.leds.push([!!(w&0x4000),w&0x3fff]);
+    return true}
+}
+/* ---------- Auswertung: ev = [{c:Kontakt?, t:ms, lo, hi}] ---------- */
+function clean(ev,minC,minF){
+  const o=[];
+  for(let i=0;i<ev.length;i++){const e=ev[i],end=i+1<ev.length?ev[i+1].t:Infinity,p=o[o.length-1];
+    if(p&&p.c===e.c){p.end=end;if(e.c){p.lo=Math.min(p.lo,e.lo);p.hi=Math.max(p.hi,e.hi)}continue}
+    if(p&&end-e.t<(e.c?minC:minF)){p.end=end;continue}
+    o.push({...e,end})}
+  return o}
+function analyse(ev,mode,mm){
+  const s=clean(ev,10,mode==='run'?20:mode==='cmj'?100:60),r=[];
+  if(mode==='run'){
+    const c=s.filter((x,i)=>x.c&&i>0&&x.end<Infinity);
+    const up=c.length<2||c[c.length-1].lo+c[c.length-1].hi>=c[0].lo+c[0].hi;
+    c.forEach((x,i)=>{const p=c[i-1],o={kon:x.end-x.t};
+      if(p&&x.t-p.end<=1000){o.flug=x.t-p.end;const d=(up?x.hi-p.hi:p.lo-x.lo)*mm;
+        if(d>0){o.schritt=d/10;o.tempo=d/(x.t-p.t)*3.6}}
+      r.push(o)});
+    return r}
+  for(let i=1;i+1<s.length;i++){const f=s[i],k=s[i-1];if(f.c)continue;
+    const T=(f.end-f.t)/1000;if(T>1.2)continue;
+    const o={flug:f.end-f.t,hoehe:G*T*T/8*100};
+    // Kontaktzeit nur, wenn der Aufsatz davor auch gemessen wurde (nicht Startposition)
+    if(mode!=='cmj'&&i-1>0&&(mode==='dj'||r.length)){const C=(k.end-k.t)/1000;
+      if(C<=3){o.kon=k.end-k.t;o.rsi=o.hoehe/100/C;o.watt=G*G*T*(T+C)/(4*C)}}
+    if(mode==='dj'&&!o.kon)continue;
+    r.push(o)}
+  return r}
+/* ---------- Transport ---------- */
+const delay=ms=>new Promise(r=>setTimeout(r,ms)), frame=c=>new Uint8Array([0xaa,c,0,0xab]);
+let logs=[],rawHead=[],rawTail=[];
+const log=s=>{logs.push(new Date().toISOString().slice(11,23)+' '+s);if(logs.length>300)logs.shift()};
+class SerialT{
+  constructor(port){this.port=port}
+  async open(baud,flow){await this.port.open({baudRate:baud,flowControl:flow,bufferSize:65536});
+    this.w=this.port.writable.getWriter();this.alive=true;this.loop=this.read()}
+  async read(){while(this.alive&&this.port.readable){this.r=this.port.readable.getReader();
+      try{for(;;){const{value,done}=await this.r.read();if(done){this.alive=false;break}onBytes(value)}}
+      catch(e){log('Lesefehler: '+e.message);if(e.name==='NetworkError'){this.alive=false;if(!this.closing)lost()}}
+      finally{this.r.releaseLock()}}}
+  async send(c){const r=await Promise.race([this.w.write(frame(c)).then(()=>1),delay(500)]);if(!r)throw Error('Schreiben blockiert')}
+  async close(){this.closing=true;this.alive=false;
+    try{await this.r.cancel()}catch{}try{await this.loop}catch{}
+    try{await Promise.race([this.w.abort(),delay(500)])}catch{}try{this.w.releaseLock()}catch{}
+    try{await Promise.race([this.port.close(),delay(1500)])}catch(e){log('close: '+e.message)}}
+}
+class SimT{ // erzeugt echte Protokoll-Bytes, läuft durch denselben Dekoder
+  constructor(){this.q=[];this.bars=5}
+  async open(){}
+  emit(ms,leds,clr){const w=[0x8088|this.bars<<8,(clr?0x400:0)|ms%1000,...(leds||[]),0x8000];
+    onBytes(new Uint8Array(w.flatMap(x=>[x>>8,x&255])))}
+  async send(c){
+    if(c===CMD.conf)onBytes(new Uint8Array([0x8088|this.bars<<8,0x800,103,105,this.bars,...Array(this.bars).fill(110),0x8000].flatMap(x=>[x>>8,x&255])));
+    if(c===CMD.start){this.t0=performance.now();this.ms=0;this.emit(0,[0],true);
+      this.iv=setInterval(()=>{const n=performance.now()-this.t0|0;
+        while(this.ms<n){this.ms++;const e=this.q.length&&this.q[0][0]<=this.ms?this.q.shift():null;
+          if(e||this.ms%1000===0)this.emit(this.ms,e&&(e[1]<0?[0]:[0,0x4000|e[1],e[2]+1]))}},10)}
+    if(c===CMD.stop)clearInterval(this.iv)}
+  async close(){clearInterval(this.iv)}
+  play(mode){let t=this.ms+50;const on=(d,a=200)=>{this.q.push([t,a,a+27]);t+=d},off=d=>{this.q.push([t,-1]);t+=d};this.q=[];
+    if(mode==='cmj'){on(1200);off(540);on(1500);off(1)}
+    if(mode==='dj'){off(900);on(190);off(500);on(1500);off(1)}
+    if(mode==='rep'){on(900);for(const[f,c]of[[450,210],[470,200],[480,195],[465,205],[455,900]]){off(f);on(c)}off(1)}
+    if(mode==='run'){off(700);[[10,150,90],[125,140,100],[250,130,110],[385,125,1]].forEach(([a,c,f])=>{on(c,a);off(f)})}}
+}
+/* ---------- Zustand ---------- */
+const $=id=>document.getElementById(id), de=(x,n)=>x==null||!isFinite(x)?'':x.toFixed(n).replace('.',',');
+let T=null,P=null,sim=false,busy=false,leds=new Uint8Array(96),masked=new Set(),mm=1000/96,sec=0,lastTc=-1,lastFc=-1,drops=0,
+    devMs=0,seen=0,gotConf=false,info='',rec=null,cur=null,results=[],lowBat=false,stale=false;
+try{results=JSON.parse(localStorage.getItem('oj')||'[]')}catch{}
+const save=()=>{try{localStorage.setItem('oj',JSON.stringify(results.filter(r=>!r.demo)))}catch{}};
+const say=(s,c='')=>{$('status').textContent=s;$('status').className=c};
+function onBytes(a){for(const b of a){if(rawHead.length<4096)rawHead.push(b);else rawTail.push(b)}
+  if(rawTail.length>8192)rawTail=rawTail.slice(-4096);P&&P.feed(a)}
+function setSize(n,r32){const per=r32?32:96;mm=1000/per;if(n&&leds.length!==n*per){leds=new Uint8Array(n*per);masked.clear()}}
+function onFrame(f){
+  seen=performance.now();if(stale){stale=false;ready()}
+  if(f.conf){if(f.sys.length>=3){gotConf=true;setSize(f.bars||(f.sys[2]&127),f.res32);
+      info=`${f.bars||f.sys[2]&127} m Balken, Firmware ${(f.sys[0]&0x3fff)/100}`;log('Konfiguration: '+info)}return}
+  if(f.clr){sec=0;lastFc=-1}else if(lastTc>=0&&(f.tc===0||f.tc<lastTc))sec++;
+  lastTc=f.tc;devMs=sec*1000+f.tc;
+  if(lastFc>=0&&!(f.fc===0&&lastFc===0)&&f.fc!==(lastFc+1&63)){drops++;if(rec)rec.drop=true}
+  lastFc=f.fc;setSize(f.bars,f.res32);
+  if(f.low&&!lowBat){lowBat=true;ready()}
+  if(f.leds.length){leds.fill(0);f.leds.forEach(([on,p],k)=>{if(on)leds.fill(1,p,k+1<f.leds.length?f.leds[k+1][1]:leds.length)})}
+  const n=contact();
+  if(rec){const e=rec.ev,l=e[e.length-1];
+    if(e.length===1)l.t=Math.min(l.t,devMs);
+    if(l.c!==n.c)e.push({...n,t:devMs});else if(n.c){l.lo=Math.min(l.lo,n.lo);l.hi=Math.max(l.hi,n.hi)}
+    show()}
+}
+function contact(){let lo=-1,hi=-1;for(let i=0;i<leds.length;i++)if(leds[i]&&!masked.has(i)){if(lo<0)lo=i;hi=i}return{c:lo>=0,lo,hi}}
+/* ---------- Verbindung ---------- */
+async function connect(all){
+  if(busy)return;if(T)return disconnect();
+  if(!('serial'in navigator))return say('Dieser Browser kann keine USB-Balken lesen. Bitte die Datei in Google Chrome oder Microsoft Edge öffnen, nicht in Safari.','err');
+  let port;try{port=await navigator.serial.requestPort(all?{}:{filters:[{usbVendorId:0x0403},{usbVendorId:0x16d0}]})}
+  catch(e){return say(e.name==='NotFoundError'?'Kein Gerät ausgewählt. Taucht keins auf: Balken eingeschaltet? Kabel am RX-Balken?':e.message,'err')}
+  busy=true;$('conn').disabled=true;logs=[];rawHead=[];rawTail=[];log('Port '+JSON.stringify(port.getInfo()));log(navigator.userAgent);
+  // Microgate setzt keine Baudrate (vermutlich FIFO-Modus), deshalb mehrere Varianten probieren
+  for(const[b,fl]of[[921600,'none'],[921600,'hardware'],[9600,'hardware'],[9600,'none'],[115200,'none'],[3000000,'none']]){
+    say(`Suche Balken (${b} Baud) …`);const t=new SerialT(port);P=new Parser(onFrame);gotConf=false;
+    try{await t.open(b,fl);await delay(250);await t.send(CMD.conf);for(let i=0;i<18&&!gotConf;i++)await delay(50)}
+    catch(e){log(`${b}/${fl}: ${e.message}`)}
+    if(gotConf){log(`OK mit ${b}/${fl}`);await begin(t,false);busy=false;return}
+    log(`${b}/${fl}: keine Antwort, ${rawHead.length} Bytes gesamt`);await t.close()}
+  busy=false;P=null;ui();say('Gerät gefunden, aber es antwortet nicht wie ein OptoJump. Unten unter "Fehlersuche" die Diagnose speichern.','err');
+}
+async function begin(t,s){T=t;sim=s;sec=0;lastTc=lastFc=-1;drops=0;lowBat=stale=false;masked.clear();leds.fill(0);seen=performance.now();
+  try{await T.send(CMD.start)}catch(e){log(e.message);await T.close();T=null;ui();return say('Start fehlgeschlagen: '+e.message,'err')}
+  ui();ready()}
+function ready(){say((sim?'Demo läuft mit simulierten Werten.':'Verbunden: '+info+'.')+(masked.size?` ${masked.size} LEDs ausgeblendet.`:'')+(lowBat?' Akku schwach.':''),lowBat?'err':'ok')}
+async function disconnect(){busy=true;rec=null;const t=T;T=null;try{await t.send(CMD.stop)}catch{}await t.close();busy=false;P=null;leds.fill(0);ui();say('Getrennt.')}
+function lost(){if(!T)return;const t=T;T=null;rec=null;t.close();leds.fill(0);ui();say('Verbindung verloren. Kabel prüfen und neu verbinden. Eine laufende Messung wurde verworfen.','err')}
+setInterval(()=>{if(T&&!stale&&performance.now()-seen>3500){stale=true;say('Seit 3 Sekunden keine Daten. Sind beide Balken eingeschaltet?','err')}},500);
+/* ---------- Messung ---------- */
+const HINT={cmj:'Zwischen die Balken stellen, starten, springen. Stoppt nach der Landung automatisch.',
+ dj:'Von außen auf den Boden zwischen die Balken fallen lassen und sofort abspringen. Stoppt automatisch. Steht der Kasten im Strahl, vorher abgleichen.',
+ rep:'Zwischen die Balken stellen, starten, springen. Zum Beenden Stopp drücken.',
+ run:'Außerhalb starten und durchlaufen. Zum Beenden Stopp drücken. Sinnvoll ab etwa 3 m Balken, nicht für Gehen.'};
+function start(){if(!T||rec)return;const m=$('mode').value,n=contact();
+  if((m==='dj'||m==='run')&&n.c&&!sim)return say('Die Messfläche ist nicht frei. Fläche räumen oder leere Balken abgleichen.','err');
+  if((m==='cmj'||m==='rep')&&!n.c&&!sim)return say('Niemand zwischen den Balken erkannt. Erst hinstellen, dann starten.','err');
+  if(sim){T.play(m)}ready();
+  rec={mode:m,ath:$('ath').value.trim(),ev:[{...n,t:devMs}],drop:false};cur=null;ui();show()}
+function stop(){if(!rec)return;const r=rec;rec=null;clearTimeout(r.to);const a=analyse(r.ev,r.mode,mm);
+  const id=Date.now();a.forEach((x,i)=>results.unshift({id:id+'-'+i,z:id,ath:r.ath,mode:r.mode,nr:i+1,demo:sim,...x}));
+  save();ui();table();
+  if(!a.length)say('Keine gültige Messung erkannt. Bitte wiederholen.','err');
+  else if(r.drop)say('Achtung: Datenpakete gingen verloren. Messung besser wiederholen.','err')}
+function show(){const a=analyse(rec.ev,rec.mode,mm);cur={mode:rec.mode,a};paint();
+  if((rec.mode==='cmj'||rec.mode==='dj')&&a.length&&!rec.to){const r=rec;
+    r.to=setTimeout(()=>{if(rec!==r)return;if(analyse(r.ev,r.mode,mm).length)stop();else r.to=0},400)}}
+function paint(){const m=cur?cur.mode:$('mode').value,a=cur?cur.a:[],x=a[a.length-1]||{},run=m==='run';
+  const avg=k=>{const v=a.map(r=>r[k]).filter(v=>v!=null);return v.length?v.reduce((p,c)=>p+c,0)/v.length:null};
+  const main=run?x.tempo:x.hoehe;$('big').innerHTML=(main==null?'0,0':de(main,1))+`<small>${run?'km/h':'cm'}</small>`;
+  const s=[['Flug',x.flug,0,'ms'],['Kontakt',x.kon,0,'ms'],['RSI',x.rsi,2,'m/s'],['Leistung',x.watt,1,'W/kg'],['Schritt',x.schritt,0,'cm']];
+  if(a.length>1)s.push([run?'Kontakte':'Sprünge',a.length,0,''],run?['Ø Tempo',avg('tempo'),1,'km/h']:['Ø Höhe',avg('hoehe'),1,'cm'],run?['Ø Kontakt',avg('kon'),0,'ms']:['Beste',Math.max(...a.map(r=>r.hoehe)),1,'cm']);
+  $('sub').innerHTML=s.filter(v=>v[1]!=null).map(v=>`<div><span>${v[0]}</span>${de(v[1],v[2])} ${v[3]}</div>`).join('');
+  $('hint').textContent=HINT[m]}
+/* ---------- Oberfläche ---------- */
+const NAME={cmj:'CMJ / SJ',dj:'Drop Jump',rep:'Wiederholt',run:'Lauf'},COL=[['kon',0],['flug',0],['hoehe',1],['rsi',2],['watt',1],['schritt',0],['tempo',1]];
+function table(){const tb=$('tb');tb.textContent='';
+  for(const r of results){const tr=tb.insertRow();
+    for(const v of[new Date(r.z).toLocaleString('de-DE',{dateStyle:'short',timeStyle:'short'}),r.ath||'ohne Name',NAME[r.mode]+(r.demo?' (Demo)':''),r.nr,...COL.map(([k,n])=>de(r[k],n))])tr.insertCell().textContent=v;
+    const b=document.createElement('button');b.textContent='×';b.setAttribute('aria-label','Zeile löschen');b.onclick=()=>{results=results.filter(q=>q!==r);save();table()};tr.insertCell().append(b)}
+  if(!results.length){const c=tb.insertRow().insertCell();c.colSpan=12;c.textContent='Noch keine Messungen.'}
+  $('csv').disabled=$('clear').disabled=!results.length}
+function ui(){$('conn').textContent=T&&!sim?'Trennen':'Balken verbinden';$('conn').disabled=!!(T&&sim)||!!rec;$('demo').textContent=T&&sim?'Demo beenden':'Demo ohne Balken';
+  $('demo').disabled=!!(T&&!sim)||!!rec;$('all').disabled=!!T;$('mask').disabled=!T||!!rec;$('mode').disabled=$('ath').disabled=!!rec;
+  $('go').disabled=!T;$('go').textContent=rec?'Stopp':'Messung starten';$('go').classList.toggle('rec',!!rec)}
+function dl(name,txt){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([txt],{type:'text/plain;charset=utf-8'}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5e3)}
+$('conn').onclick=()=>connect(false);$('all').onclick=()=>connect(true);
+$('demo').onclick=async()=>{if(busy)return;if(T)return disconnect();const t=new SimT();P=new Parser(onFrame);await t.send(CMD.conf);begin(t,true)};
+$('go').onclick=()=>rec?stop():start();
+$('mode').onchange=()=>{cur=null;paint()};
+$('mask').onclick=()=>{masked.clear();leds.forEach((v,i)=>v&&masked.add(i));
+  if(masked.size>leds.length/2){masked.clear();return say('Mehr als die Hälfte der LEDs ist unterbrochen. Balken ausrichten und TX-Balken einschalten.','err')}ready()};
+let armed=0;$('clear').onclick=()=>{if(!armed){armed=setTimeout(()=>{armed=0;$('clear').textContent='Alle löschen'},3e3);$('clear').textContent='Wirklich löschen?';return}
+  clearTimeout(armed);armed=0;$('clear').textContent='Alle löschen';results=[];save();table()};
+$('csv').onclick=()=>{const q=s=>{s=String(s);if(/^[=+\-@]/.test(s))s="'"+s;return'"'+s.replace(/"/g,'""')+'"'};
+  dl('optojump_'+new Date().toLocaleDateString('sv')+'.csv','﻿'+['Datum;Athlet;Test;Demo;Nr;Kontakt_ms;Flug_ms;Hoehe_cm;RSI_m_s;Leistung_W_kg;Schritt_cm;Tempo_km_h',
+  ...[...results].reverse().map(r=>[new Date(r.z).toLocaleString('sv'),q(r.ath),q(NAME[r.mode]),r.demo?'ja':'nein',r.nr,...COL.map(([k,n])=>de(r[k],n?n+1:0))].join(';'))].join('\r\n'))};
+$('diag').onclick=()=>{const h=a=>a.map(b=>b.toString(16).padStart(2,'0')).join(' ');dl('optojump_diagnose.txt',logs.join('\n')+`\nVerlorene Pakete: ${drops}, Verschiebungen: ${P?P.slips:'?'}\n\nAnfang:\n${h(rawHead)}\n\nEnde:\n${h(rawTail.slice(-4096))}\n`)};
+addEventListener('keydown',e=>{if(e.code==='Space'&&!/INPUT|SELECT|BUTTON|SUMMARY/.test(document.activeElement.tagName)){e.preventDefault();$('go').click()}});
+const cv=$('strip'),cx=cv.getContext('2d');
+(function draw(){const w=cv.clientWidth*devicePixelRatio|0,h=cv.clientHeight*devicePixelRatio|0;if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h}
+  const st=getComputedStyle(document.documentElement),n=leds.length,p=w/n;cx.clearRect(0,0,w,h);
+  for(let i=0;i<n;i++){const m=masked.has(i),on=leds[i]&&!m;cx.fillStyle=st.getPropertyValue(on?'--ir':'--led');const k=on?.7:m?.06:.22;cx.fillRect(i*p,h*(1-k)/2,Math.max(1,p*.7),h*k)}
+  requestAnimationFrame(draw)})();
+ui();paint();table();
+</script></body></html>
